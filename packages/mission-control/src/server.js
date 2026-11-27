@@ -330,16 +330,18 @@ function createControlServer({
       recorder.record(entry);
       sendJson(res, out.status, out.body);
     }).catch((e) => {
-      const status = e && e.code === 'ETOOLARGE' ? 413 : (e && e.code === 'EBADJSON' ? 400 : 400);
+      // 413 只在真的超出字节上限时出现；其余（坏 JSON、连接中断）一律 400
+      const tooLarge = !!(e && e.code === 'ETOOLARGE');
+      const status = tooLarge ? 413 : 400;
       entry.status = status;
       entry.error = String((e && e.message) || e);
       counter.request(hit.route, status);
       recorder.record(entry);
-      if (e && e.code === 'ETOOLARGE') {
+      if (tooLarge) {
         rejectTooLarge(req, res);
         return;
       }
-      sendJson(res, status, { message: status === 400 && e && e.code === 'EBADJSON' ? 'invalid json' : 'bad request' });
+      sendJson(res, status, { message: e && e.code === 'EBADJSON' ? 'invalid json' : 'bad request' });
     });
   }
 

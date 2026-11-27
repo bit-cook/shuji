@@ -16,7 +16,7 @@
  *   - confirmed 才带 bot_token 与 ilink_bot_id；后者就是机器人的身份 ID。
  */
 const { createIlinkClient } = require('./ilink');
-const { writeState } = require('./adapters/weixin');
+const { writeState, readState } = require('./adapters/weixin');
 
 const QR_TTL_MS = 5 * 60 * 1000;
 const MAX_QR_REFRESH = 3;
@@ -107,12 +107,31 @@ async function runWeixinLogin(opts = {}) {
         qrcode = next.qrcode || next.qrcode_url || qrcode;
         break;
       }
-      case 'binded_redirect':
+      case 'binded_redirect': {
+        // 这个分支下服务端不发新令牌，所以「成功」的前提是本机已经有令牌。
+        // 不检查就返回成功，用户看到的是「登录成功」，而桥启动后第一句
+        // 就是「未登录（没有令牌）」——方向完全指错。
+        const existing = stateFile ? readState(stateFile) : null;
+        if (!existing || !existing.token) {
+          throw new Error(
+            '服务端说这个机器人已连接到枢机，但本机状态文件里没有令牌。\n' +
+            '  用 WECHAT_BOT_TOKEN 提供已有令牌后重试，或在对端解绑这个机器人再重新扫码。',
+          );
+        }
         print('\n这个机器人已经连接到枢机，服务端未签发新令牌；已有令牌继续有效。\n');
-        return { connected: true, alreadyConnected: true, message: 'already bound' };
+        return {
+          connected: true, alreadyConnected: true, message: 'already bound',
+          userId: existing.userId || '',
+        };
+      }
       case 'confirmed': {
         if (!st.ilink_bot_id) {
           throw new Error('登录已确认但服务端未返回 ilink_bot_id');
+        }
+        // 没有令牌的「已确认」等于没登录：写出去的状态文件读回来也是未登录，
+        // 而这里返回成功会让用户以为已经接通，进而去改白名单、重启服务。
+        if (typeof st.bot_token !== 'string' || !st.bot_token.trim()) {
+          throw new Error('登录已确认但服务端未返回 bot_token，请重试；反复出现就在对端解绑后重新扫码');
         }
         if (stateFile) {
           writeState(stateFile, {

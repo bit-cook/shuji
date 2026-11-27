@@ -97,7 +97,8 @@ test('/dispatch 先要令牌，确认后才真正下发', async () => {
 
   const done = await router.handle(`/confirm ${m[1]}`, 'me');
   assert.match(done, /已下发/);
-  assert.deepEqual(mc.calls.at(-1), ['POST', '/api/tasks', { agentId: 'node-a', title: '跑一次巡检', createdAt: 1700000000000 }]);
+  // 请求体只带 agentId 与 title：创建时刻由控制面定，客户端不参与
+  assert.deepEqual(mc.calls.at(-1), ['POST', '/api/tasks', { agentId: 'node-a', title: '跑一次巡检' }]);
   // 令牌一次性
   const again = await router.handle(`/confirm ${m[1]}`, 'me');
   assert.match(again, /确认失败/);

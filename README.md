@@ -82,7 +82,7 @@
 ## 快速开始（本地 3 分钟跑通验收）
 
 ```bash
-# 0. 单测：bridge 133 项 + 控制面 138 项 + sidecar 25 项 + 插件 22 项
+# 0. 单测：bridge 137 项 + 控制面 189 项 + sidecar 25 项 + 插件 22 项
 npm test
 
 # 1. 端到端验收 T1–T26（mock 控制面 + mock Hermes + mock Telegram + mock iLink
@@ -129,7 +129,8 @@ MC_BASE=http://127.0.0.1:3000 MC_API_KEY=<控制面的值> \
 # 控制面起着就行，浏览器打开：
 #   http://127.0.0.1:3000/panel
 # 用 MC_API_KEY 换一个会话 Cookie（HttpOnly + SameSite=Strict，12 小时有效）。
-# 面板只读：Agent 状态、任务计数、Token 与成本汇总；写操作仍走命令入口的二次确认。
+# 面板只读：Agent 明细与心跳时间线、最近任务（含耗时）、Token 与成本拆分、
+# 任务状态堆叠图、离线与失败告警；写操作仍走命令入口的二次确认。
 # 关掉它：MC_PANEL=0
 curl -s localhost:3000/panel | head -5
 ```
@@ -143,13 +144,18 @@ curl -s localhost:3000/panel | head -5
 
 ```bash
 cd deploy
+cp .env.example .env && chmod 600 .env       # compose 层：MC_API_KEY / BRIDGE_TOKEN / 发布地址
 for c in mission-control wechat-bridge wechat-bridge-telegram wechat-bridge-weixin hermes-sidecar; do
   cp env/$c.env.example env/$c.env && chmod 600 env/$c.env
 done
 docker compose up -d        # 控制面 + HTTP 路由 + Telegram 路由 + 微信路由
 ```
 
-`deploy/env/*.env` 已被 gitignore（含密钥），只有 `*.env.example` 入库。
+`deploy/.env` 与 `deploy/env/*.env` 都已被 gitignore（含密钥），只有 `*.env.example` 入库。
+`.env` 里只放 compose 自己要用的值：compose 的 `${VAR}` 从 `.env` 或当前 shell 读，
+**不读** `env_file`，所以这两个密钥会覆盖 `deploy/env/*.env` 里的同名项——这是有意的，
+控制面与三条命令路由必须拿到同一个 `MC_API_KEY`，写三遍就会写歪。适配器自己的配置
+（白名单、机器人令牌、轮询参数）留在 `deploy/env/*.env`，不要在 `.env` 里重复。
 compose 与控制面数据库目录由各组件自己创建。微信入口的令牌不在 env 文件里，
 而在 `/var/lib/wechat-bridge-weixin/state.json`（0600），由扫码登录生成——
 容器里做不了扫码，所以要先在宿主机上跑一次 `--login` 再把那个卷挂进来。
@@ -175,8 +181,8 @@ systemctl --user enable --now cardinal-mission-control \
 
 ## 测试现状（每次提交由 CI 复跑）
 
-- `wechat-bridge`：136 项 `node:test`（白名单 / 二次确认 / 审计与轮转 / 限流 / HTTP 鉴权与韧性 / 企业微信回调加解密往返 / Telegram 长轮询 / 配置与公网绑定红线 / MC 客户端重试 / **启动即校验、单入口白名单漏配、请求体按字节判限、Telegram 群聊忽略、审计文件重建后仍 0600、iLink 协议保精度解析与无损 ID、微信登录状态机全分支、微信长轮询与游标回传、请求体多字节字符跨 TCP 分段无损解码、Telegram 请求超时中断、`::0` 通配绑定拦截**）
-- `mission-control`：143 项 `node:test`（报文归一化含秒/毫厘单位 / 心跳超时纠偏 / 任务状态机与重复领取 / 每 Agent 任务与心跳流水裁剪 / detail 大小上限 / 心跳字段限长 / 成本合并 / 持久化 / 路由匹配 / Bearer / 413·429·裸 TCP 韧性 / 审计不含密钥 / 限流器与计数器的有界性 / **网页面板：会话签发与校验、Cookie 防篡改、过期即失效、登录限流、只读边界、MC_PANEL=0 整体关闭、面板请求体超限同样 413、offline 的 Agent 不计入在线 KPI、**面板端点一律绝对路径（`/panel/` 带尾斜杠时不会拼成 `/panel/panel/…`）、登录失败按状态码给出准确原因、载入卡死时的自愈提示与 noscript、`MC_HOST` 多地址监听与整体回滚、内嵌脚本在 DOM 桩上的行为验证**）
+- `wechat-bridge`：140 项 `node:test`（白名单 / 二次确认 / 审计与轮转 / 限流 / HTTP 鉴权与韧性 / 企业微信回调加解密往返 / Telegram 长轮询 / 配置与公网绑定红线 / MC 客户端重试 / **启动即校验、单入口白名单漏配、请求体按字节判限且拒绝后不再累积、Telegram 群聊忽略、审计文件重建后仍 0600、iLink 协议保精度解析与无损 ID、微信登录状态机全分支（含「已绑定但本机无令牌」「已确认但没发令牌」两条判失败）、微信长轮询与游标回传、请求体多字节字符跨 TCP 分段无损解码、Telegram 请求超时中断、`::0` 通配绑定拦截、企业微信分块上传的中文报文按字节判超限**）
+- `mission-control`：194 项 `node:test`（报文归一化含秒/毫厘单位 / 心跳超时纠偏（按服务端收到时刻判定，客户端时钟错乱不影响）/ 任务状态机与重复领取 / 每 Agent 任务与心跳流水裁剪 / detail 大小上限 / 心跳字段限长 / 成本合并 / 持久化 / 路由匹配 / Bearer / 413·429·裸 TCP 韧性 / 审计不含密钥 / 限流器与计数器的有界性 / **网页面板：会话签发与校验、Cookie 防篡改、过期即失效、登录限流、只读边界、MC_PANEL=0 整体关闭、面板请求体超限同样 413、offline 的 Agent 不计入在线 KPI、面板端点一律绝对路径（`/panel/` 带尾斜杠时不会拼成 `/panel/panel/…`）、登录失败按状态码给出准确原因、载入卡死时的自愈提示与 noscript、`MC_HOST` 多地址监听与整体回滚、内嵌脚本在 DOM 桩上的行为验证（含刷新失败不叠表头、请求挂住不叠加、快照缺字段时指出缺哪一项、登录表单的会话有效期按服务端下发的秒数渲染）、同毫秒任务按插入顺序稳定倒排、心跳时间线等距布局不画阈值竖线**）
 - `hermes-sidecar`：25 项 `unittest`（心跳报文与鉴权头、401 快速失败、500 重试、systemd 退化**含用户级单元自动识别**、CLI 退出码、dry-run、退避抖动）
 - `openclaw-cardinal-plugin`：22 项 `node:test` + 对真实 openclaw SDK 的 `tsc --noEmit` 零错误
 - `e2e`：T1–T26 全过（链路 / 安全 / 端点鉴权 / 令牌一次性 / 状态 / 告警 / 恢复 / 计量 / 调度 / 韧性 / Telegram / 微信 iLink / 审计留痕 / 企微备份链路 / **真控制面：鉴权、心跳落库、dispatch 与未注册 Agent、超时纠偏、claim-complete 计量、重启后持久化、网页面板会话与只读边界**）

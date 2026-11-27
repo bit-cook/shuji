@@ -53,15 +53,21 @@ if [[ $UNINSTALL -eq 1 ]]; then
   run rm -f /etc/logrotate.d/wechat-bridge /etc/logrotate.d/mission-control
   echo "已完成。系统账号 ${COMPONENTS[*]} 未删除（如需：userdel）。"
   echo "环境文件 /etc/{$(IFS=,; echo "${SERVICES[*]}")}.env 未删除（含密钥，请自行处置）。"
+  echo "日志目录 /var/log/{wechat-bridge,mission-control} 未删除（审计留痕，如需清除请自行确认）。"
   exit 0
 fi
 
 echo "== 枢机安装（源：$REPO_ROOT → 目标：$DEST）=="
 
-# 0. 运行前提：控制面用 node:sqlite，Node 24 才无需实验 flag
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-if [[ "$NODE_MAJOR" -lt 22 ]]; then
-  echo "[错误] 需要 Node 22.5+（控制面依赖 node:sqlite），当前主版本号 $NODE_MAJOR" >&2
+# 0. 运行前提：控制面用 node:sqlite，命令路由用全局 fetch。
+#    直接探测模块而不是比版本号——22.0–22.4 的主版本号也是 22，却没有 node:sqlite；
+#    23.x 有，按版本号比反而会误判。
+if ! node -e "require('node:sqlite')" >/dev/null 2>&1; then
+  echo "[错误] 当前 Node（$(node -v 2>/dev/null || echo '未安装')）无 node:sqlite，控制面无法启动（需 22.5+ 或 24）" >&2
+  exit 1
+fi
+if ! node -e "if (typeof fetch !== 'function') process.exit(1)" >/dev/null 2>&1; then
+  echo "[错误] 当前 Node（$(node -v 2>/dev/null || echo '未安装')）无全局 fetch，命令路由无法启动（需 18+）" >&2
   exit 1
 fi
 
@@ -137,6 +143,15 @@ for name in "${SERVICES[@]}"; do
   else
     echo "  [OK] $envfile 权限 600"
   fi
+  # 通用占位值扫描：逐个组件列「哪些键要查」一定会漏——TELEGRAM_BOT_TOKEN 留着
+  # 「替换为机器人令牌」时，服务不会因缺变量而失败，只会每周期撞一次 401。
+  placeholders="$(grep -nE '^[A-Z0-9_]+= *(替换为|你的|TODO|CHANGEME)' "$envfile" || true)"
+  if [[ -n "$placeholders" ]]; then
+    echo "  [错误] $envfile 还有没填的占位值："
+    while IFS= read -r line; do echo "         $line"; done <<< "$placeholders"
+    FAIL=1
+  fi
+  # 白名单与控制面密钥另给红线措辞：它们不只是「没填」，填错方向就是安全洞
   if grep -qE '^(WECHAT_ALLOW_FROM|TELEGRAM_ALLOW_FROM)= *(你的|替换为|TODO|$)' "$envfile"; then
     echo "  [错误] $envfile 的白名单还是模板占位值——不填好就不启动（红线：只接受本人）"
     FAIL=1
@@ -160,7 +175,7 @@ echo "  2. systemctl enable --now mission-control            # 先起控制面"
 echo "  3. systemctl enable --now wechat-bridge wechat-bridge-telegram hermes-sidecar"
 echo "  4. 微信入口先扫码登录（一次性交互步骤，systemd 里没有人扫码）："
 echo "       sudo -u wechat-bridge WECHAT_STATE_FILE=/var/lib/wechat-bridge-weixin/state.json \\"
-echo "         WECHAT_ALLOW_FROM=你的微信用户ID node $DEST/wechat-bridge/src/cli.js --adapter weixin --login"
+echo "         WECHAT_ALLOW_FROM=先填一个占位值 node $DEST/wechat-bridge/src/cli.js --adapter weixin --login"
 echo "     登录成功后把打印出来的「扫码账号 ID」填进 /etc/wechat-bridge-weixin.env 的 WECHAT_ALLOW_FROM，"
 echo "     再执行 systemctl enable --now wechat-bridge-weixin"
 echo "  5. journalctl -u mission-control -u wechat-bridge -u wechat-bridge-telegram -u wechat-bridge-weixin -u hermes-sidecar -f"

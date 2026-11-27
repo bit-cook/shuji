@@ -16,6 +16,7 @@
  *   - 群聊判定看 group_id 是否为空串。
  */
 const fs = require('node:fs');
+const path = require('node:path');
 const { createIlinkClient, extractTextMessages } = require('../ilink');
 
 const MAX_BACKOFF_MS = 30000;
@@ -42,9 +43,8 @@ function readState(file) {
 /** 原子写入：先写同目录临时文件再 rename，避免崩溃时留下半截 JSON。 */
 function writeState(file, data) {
   if (!file) return;
-  const dir = require('node:path').dirname(file);
   const tmp = file + '.tmp';
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
   fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, file);

@@ -21,6 +21,12 @@ function createMcClient({
 } = {}) {
   if (!base) throw new Error('MC_BASE 未配置');
   if (!apiKey) throw new Error('MC_API_KEY 未配置');
+  // 非正超时会让 setTimeout 立刻 abort，结果是每一条命令都失败、
+  // 而日志里只看到一串超时。配置写错要在启动时就指出来。
+  const timeout = Number(timeoutMs);
+  if (!Number.isFinite(timeout) || timeout <= 0) {
+    throw new Error(`MC_TIMEOUT_MS 必须为正数（毫秒），当前为 ${timeoutMs}`);
+  }
   const doFetch = fetchImpl || globalThis.fetch;
   if (typeof doFetch !== 'function') {
     throw new Error('当前 Node 无全局 fetch，请使用 Node 18+ 或注入 fetchImpl');
@@ -31,7 +37,7 @@ function createMcClient({
 
   async function once(path, method, body) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const res = await doFetch(root + path, {
         method,

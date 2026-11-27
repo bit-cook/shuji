@@ -105,6 +105,7 @@ function createWecomAdapter({
   token, encodingAesKey, corpId, router,
   path = '/callback',
   timestampWindowSec = 300,      // 回调时间窗；0 = 不校验（不推荐）
+  maxBodyBytes = 1e6,            // 与 HTTP 适配器同口径：按字节判，不按字符数
   nowSec = () => Math.floor(Date.now() / 1000),
   logger = createNoopLogger(),
   onError = (e) => process.stderr.write('wecom adapter error: ' + (e && e.stack || e) + '\n'),
@@ -195,7 +196,7 @@ function createWecomAdapter({
     }
     if (req.method === 'POST') {
       // 声明式超限直接拒；分块上传在 data 里兜底
-      if (Number(req.headers['content-length'] || 0) > 1e6) { rejectTooLarge(req, res); return; }
+      if (Number(req.headers['content-length'] || 0) > maxBodyBytes) { rejectTooLarge(req, res); return; }
       // 按 Buffer 收集，读完一次性解码。逐块 `body += c` 会把多字节 UTF-8 字符
       // （中文 1 字 3 字节）在 TCP 分块边界上切成两半各自解码，各自变成 U+FFFD。
       const chunks = [];
@@ -204,7 +205,7 @@ function createWecomAdapter({
       req.on('data', (c) => {
         if (tooLarge) return;
         received += c.length;
-        if (received > 1e6) {
+        if (received > maxBodyBytes) {
           tooLarge = true;
           chunks.length = 0;
           rejectTooLarge(req, res);

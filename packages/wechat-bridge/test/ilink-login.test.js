@@ -127,6 +127,43 @@ test('登录：binded_redirect 视为成功且不覆盖已有令牌', async () =
   });
 });
 
+test('登录：binded_redirect 但本机没有令牌时判失败', async () => {
+  // 这个分支下服务端不发新令牌。不检查本机状态就返回成功，用户看到的是
+  // 「登录成功」，而桥启动后第一句就是「未登录（没有令牌）」。
+  await withIlink({ statusScript: ['binded_redirect'] }, async (ilink, port) => {
+    await assert.rejects(
+      () => runWeixinLogin({
+        apiBase: `http://127.0.0.1:${port}`, stateFile: tmpStateFile(),
+        print: () => {}, sleepImpl: () => Promise.resolve(),
+      }),
+      /已连接到枢机，但本机状态文件里没有令牌/,
+    );
+  });
+});
+
+test('登录：confirmed 但服务端没给 bot_token 时判失败', async () => {
+  const fetchImpl = async (url) => {
+    const json = (obj) => new Response(JSON.stringify(obj), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+    if (String(url).endsWith('/get_bot_qrcode?bot_type=3')) {
+      return json({ qrcode: 'wxqr://abc', qrcode_img_content: 'https://weixin.qq.com/qr/abc' });
+    }
+    if (String(url).includes('/get_qrcode_status')) {
+      // 只缺 bot_token，其余照常：缺令牌的「已确认」等于没登录
+      return json({ status: 'confirmed', ilink_bot_id: 'bot-123', ilink_user_id: 'wx-user-42' });
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+  await assert.rejects(
+    () => runWeixinLogin({
+      apiBase: 'https://ilinkai.weixin.qq.com', stateFile: tmpStateFile(),
+      print: () => {}, sleepImpl: () => Promise.resolve(), fetchImpl,
+    }),
+    /未返回 bot_token/,
+  );
+});
+
 test('登录：二维码过期会刷新（最多三次），超次则报错', async () => {
   await withIlink({ statusScript: ['expired'] }, async (ilink, port) => {
     const prints = [];

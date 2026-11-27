@@ -8,7 +8,6 @@
  * file 传 'none' 或留空表示关闭（仅测试用）。
  */
 const fs = require('node:fs');
-const path = require('node:path');
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_KEEP = 3;

@@ -14,3 +14,4 @@ __pycache__/
 /deploy/logs/
 mission-control.db
 mission-control.db-*
+.scratch/

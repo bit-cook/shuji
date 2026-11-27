@@ -11,7 +11,7 @@ services:
       ALLOW_PUBLIC_BIND: "1"              # 容器网络由上面的 ports 决定，非公网暴露
       MC_DB: /var/lib/mission-control/mission-control.db
       MC_AUDIT_LOG: /var/log/mission-control/audit.jsonl
-      MC_API_KEY: ${MC_API_KEY:?需要在 deploy/env/mission-control.env 里配置 MC_API_KEY}
+      MC_API_KEY: ${MC_API_KEY:?在 deploy/.env 里配置（见 deploy/.env.example）；compose 的 ${VAR} 不读 env_file，所以这个值会覆盖 mission-control.env 里的同名项}
     ports:
       - "${MC_TAILSCALE_IP:-127.0.0.1}:3000:3000"
     volumes:
@@ -36,7 +36,7 @@ services:
       HOST: 0.0.0.0                     # 容器内通配绑定；对外仍只发布到回环/Tailscale
       ALLOW_PUBLIC_BIND: "1"            # 容器网络由上面的 ports 决定，非公网暴露
       AUDIT_LOG: /var/log/wechat-bridge/audit.jsonl
-      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?需要在 deploy/.env 里配置 BRIDGE_TOKEN（OpenClaw 插件同一值）}
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?在 deploy/.env 里配置（见 deploy/.env.example），与 OpenClaw 插件用同一个值；compose 的 ${VAR} 不读 env_file，所以这个值会覆盖 wechat-bridge.env 里的同名项}
     ports:
       - "${BRIDGE_BIND:-127.0.0.1}:8080:8080"
     volumes:

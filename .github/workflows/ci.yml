@@ -101,8 +101,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: install.sh 语法检查
-        run: bash -n deploy/install.sh
+      - name: 部署脚本语法检查
+        run: |
+          bash -n deploy/install.sh
+          bash -n deploy/wait-telegram-sender.sh
+      - name: 部署清单完整性（compose 引用的每个 env 模板都在）
+        run: |
+          # compose 的 env_file 指向 .env，而入库的只有 .env.example。少一个模板，
+          # 按 README 复制文件时才会发现，那时已经不知道缺的是哪一项。
+          test -f deploy/.env.example || { echo "::error::缺 deploy/.env.example（compose 的 MC_API_KEY/BRIDGE_TOKEN 从这里来）"; exit 1; }
+          missing=0
+          for e in $(grep -o 'env_file: *\./env/[^ ]*' deploy/docker-compose.yml | awk '{print $2}'); do
+            t="${e%.env}.env.example"
+            if [ ! -f "deploy/$t" ]; then echo "::error file=$e::缺模板 deploy/$t"; missing=1; fi
+          done
+          [ "$missing" = 0 ] || exit 1
+          echo "env 模板齐全：$(ls deploy/env/*.env.example | wc -l) 个"
       - name: install.sh --dry-run（不落盘）
         run: bash deploy/install.sh --dest /tmp/shuji-dryrun --dry-run
       - name: systemd 单元校验（缺失文件只警告不失败）

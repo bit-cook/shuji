@@ -14,12 +14,20 @@ set -uo pipefail
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 ENVFILE="$REPO/deploy/env/wechat-bridge-telegram.env"
 UNIT_DIR="${HOME}/.config/systemd/user"
-STATUS=/tmp/tg-sender.json
+STATUS="${TMPDIR:-/tmp}/tg-sender.json"
 TIMEOUT="${1:-1800}"
 
 [ -f "$ENVFILE" ] || { echo "[fail] 找不到 $ENVFILE" >&2; exit 2; }
 
-TOKEN="$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$ENVFILE" | head -1)"
+# 读一个键并剥掉一层引号、去掉 CR：口径与 systemd EnvironmentFile 一致。
+# 人在文件里给令牌加了引号时，服务读到的没有引号、这里读到的带着引号，
+# 脚本的 getUpdates 会一直 401，而同一条链路里的服务却是好的。
+read_env() {
+  sed -n "s/^$1=//p" "$ENVFILE" | head -1 | tr -d '\r' \
+    | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+
+TOKEN="$(read_env TELEGRAM_BOT_TOKEN)"
 [ -n "$TOKEN" ] || { echo "[fail] $ENVFILE 里没有 TELEGRAM_BOT_TOKEN" >&2; exit 2; }
 API="https://api.telegram.org/bot${TOKEN}"
 
@@ -63,9 +71,15 @@ for u in d.get("result", []):
 
     uid="$(printf '%s' "$hit" | python3 -c 'import sys,json;print(json.load(sys.stdin)["user_id"])')"
     chat="$(printf '%s' "$hit" | python3 -c 'import sys,json;print(json.load(sys.stdin)["chat_id"])')"
+    # 白名单只认数字用户 ID。拿到别的形状说明报文结构变了，写进去只会让服务
+    # 启动失败，不如在这里就停下来说明原因。
+    case "$uid" in
+      ''|*[!0-9]*) echo "[fail] 发送者 ID 不是数字：$uid" >&2; exit 3 ;;
+    esac
 
-    # 写白名单（红线：只留本人）
-    python3 - "$ENVFILE" "$uid" <<'PY'
+    # 写白名单（红线：只留本人）。写失败就不能继续——否则服务带着旧白名单起来，
+    # 而下面还会给对方发一条「白名单已配好」，那是在报告一件没发生的事。
+    if ! python3 - "$ENVFILE" "$uid" <<'PY'
 import re, sys
 p, uid = sys.argv[1], sys.argv[2]
 s = open(p, encoding='utf-8').read()
@@ -76,15 +90,27 @@ s2 = re.sub(r'^TELEGRAM_DRAIN_BACKLOG=.*$', 'TELEGRAM_DRAIN_BACKLOG=1', s2, flag
 open(p, 'w', encoding='utf-8').write(s2)
 print('[wait] 白名单已写入 user_id=' + uid)
 PY
+    then
+      echo "[fail] 白名单写入失败（$ENVFILE 里可能没有 TELEGRAM_ALLOW_FROM 行）" >&2
+      exit 3
+    fi
 
     # 装 + 起服务
     cp "$REPO/deploy/systemd-user/wechat-bridge-telegram.service" \
        "$UNIT_DIR/cardinal-wechat-bridge-telegram.service"
     systemctl --user daemon-reload
-    systemctl --user enable --now cardinal-wechat-bridge-telegram >/dev/null 2>&1
+    # 错误不吞：enable 失败时输出就是唯一线索，吞了只剩一个 inactive
+    if ! systemctl --user enable --now cardinal-wechat-bridge-telegram; then
+      echo "[fail] 服务启动失败，先看 journalctl --user -u cardinal-wechat-bridge-telegram" >&2
+      exit 4
+    fi
     sleep 2
     state="$(systemctl --user is-active cardinal-wechat-bridge-telegram || true)"
     echo "[wait] cardinal-wechat-bridge-telegram -> $state" >&2
+    if [ "$state" != "active" ]; then
+      echo "[fail] 服务没起来（$state），先看 journalctl --user -u cardinal-wechat-bridge-telegram" >&2
+      exit 4
+    fi
 
     # 回一条，让对方知道可以再发一次
     curl -s --max-time 10 -X POST "${API}/sendMessage" \

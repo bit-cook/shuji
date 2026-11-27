@@ -106,9 +106,19 @@ function createMockMissionControl({ apiKey = 'test-key', now = () => Date.now() 
     tasks,
     costs,
     listen: (port = 0, host = '127.0.0.1') =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
         const server = http.createServer(handler);
-        server.listen(port, host, () => resolve(server));
+        // 监听失败立刻 reject：不挂 error 的话 Promise 永不 resolve，
+        // 表现成挂住，同一次 npm test 里其它文件的结果会被一起拖没
+        server.once('error', (e) => reject(new Error('mock mission-control 监听失败：' + e.message)));
+        server.listen(port, host, () => {
+          const addr = server.address();
+          if (!addr || typeof addr.port !== 'number') {
+            reject(new Error('mock mission-control 监听后没拿到端口：' + JSON.stringify(addr)));
+            return;
+          }
+          resolve(server);
+        });
       }),
   };
 }

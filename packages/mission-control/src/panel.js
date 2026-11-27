@@ -54,6 +54,11 @@ function sign(apiKey, sid, exp) {
   return crypto.createHmac('sha256', String(apiKey)).update(`${sid}.${exp}`).digest('base64url');
 }
 
+/** 成本是浮点累加出来的，收敛到 6 位小数再下发，避免 0.30000000000000004 上屏。 */
+function round6(n) {
+  return Math.round((Number(n) || 0) * 1e6) / 1e6;
+}
+
 function createPanel({
   store,
   config,
@@ -113,7 +118,12 @@ function createPanel({
   }
 
   function sessionInfo(_body, req) {
-    return { status: 200, body: { authenticated: Boolean(readSession(req)) } };
+    // 把实际有效期一起下发：登录表单上的「会话有效期 N 小时」按它渲染。
+    // 面板自己写死一个数字的话，改 MC_PANEL_SESSION_TTL_MS 之后页面说的是旧值。
+    return {
+      status: 200,
+      body: { authenticated: Boolean(readSession(req)), sessionTtlSec: Math.floor(ttl / 1000) },
+    };
   }
 
   function login(body, req, ip) {
@@ -147,41 +157,90 @@ function createPanel({
 
   function snapshot(_body, req) {
     if (!readSession(req)) return { status: 401, body: { message: '未登录或会话已过期' } };
+    // Agent 列表只读一次，汇总复用同一份：读两次会让夹在中间的那次心跳
+    // 进入汇总却不进行表格，KPI 总数与各行之和因此对不上。
     const agents = store.listAgents();
-    const costs = store.costSummary();
-    // 只回渲染需要的字段：Agent 心跳详情里可能带命令原文，不该进浏览器。
+    const costs = store.costSummary(agents);
+    const counts = store.counts();
+    const staleSec = (config && config.staleSec) || 0;
+
+    // 心跳流水取多少：按 300s 一个周期算，40 条约覆盖 3.3 小时，
+    // 够画出「什么时候开始不跳」又不会把响应撑大。
+    const HB_POINTS = 40;
+    const agentRows = agents.map((a) => {
+      const c = costs.byAgent[a.agentId] || {};
+      const beats = store.listHeartbeats(a.agentId, { limit: HB_POINTS });
+      return {
+        agentId: a.agentId,
+        status: a.status,
+        reportedStatus: a.reportedStatus,
+        stale: Boolean(a.stale),
+        model: a.model || null,
+        framework: a.framework || null,
+        lastSeenAt: a.lastSeenAt || null,
+        registeredAt: a.registeredAt,
+        // detail 里只有排障需要的几项（来源与 systemd 单元、会话数），
+        // 原样下发 detail 会把心跳里的命令原文带进浏览器。
+        source: (a.detail && a.detail.source) || null,
+        unit: (a.detail && a.detail.unit) || null,
+        sessions: (a.detail && a.detail.sessions != null) ? a.detail.sessions : null,
+        tokens: a.usage.tokens + (c.taskTokens || 0),
+        heartbeatTokens: a.usage.tokens,
+        taskTokens: c.taskTokens || 0,
+        costUsd: round6((a.usage.costUsd || 0) + (c.taskCostUsd || 0)),
+        tasks: c.tasks || 0,
+        done: c.done || 0,
+        pending: c.pending || 0,
+        running: c.running || 0,
+        failed: c.failed || 0,
+        cancelled: c.cancelled || 0,
+        // 新的在前，前端画时间线时反过来
+        heartbeats: beats.map((b) => ({ at: b.reportedAt, status: b.status })),
+      };
+    });
+
+    // 任务标题与结果可能含机密，面板只读也要按最小必要下发：
+    // 标题保留（否则「最近任务」表没有可读内容），result 一律不带。
+    const recentTasks = store.listRecentTasks({ limit: 60 }).map((t) => ({
+      id: t.id,
+      agentId: t.agentId,
+      title: t.title,
+      titleTruncated: Boolean(t.titleTruncated),
+      status: t.status,
+      createdAt: t.createdAt,
+      claimedAt: t.claimedAt,
+      completedAt: t.completedAt,
+      claimedBy: t.claimedBy || null,
+      durationMs: t.completedAt != null && t.claimedAt != null ? Math.max(0, t.completedAt - t.claimedAt) : null,
+      tokens: t.usage.tokens,
+      costUsd: round6(t.usage.costUsd || 0),
+    }));
+
+    // 在线的判定与表格一致：纠偏后仍自称 online 才算。只看 !stale 的话，
+    // 主动上报 offline 的 Agent 会被数进「在线」，KPI 与明细表互相矛盾
+    const online = agentRows.filter((a) => !a.stale && a.status === 'online').length;
+
     return {
       status: 200,
       body: {
         generatedAt: nowIso(),
-        staleSec: (config && config.staleSec) || 0,
+        staleSec,
+        server: {
+          heartbeatRows: counts.heartbeats,
+          taskRows: counts.tasks,
+          agentRows: counts.agents,
+        },
         totals: {
-          agents: costs.agentCount,
-          // 在线的判定与表格一致：纠偏后仍自称 online 才算。只看 !stale 的话，
-          // 主动上报 offline 的 Agent 会被数进「在线」，KPI 与明细表互相矛盾
-          online: agents.filter((a) => !a.stale && a.status === 'online').length,
+          agents: agentRows.length,
+          online,
+          offline: agentRows.length - online,
           tokens: costs.totalTokens,
-          costUsd: costs.totalCostUsd,
+          costUsd: round6(costs.totalCostUsd),
           tasks: costs.taskCount,
           tasksByStatus: costs.tasksByStatus,
         },
-        agents: agents.map((a) => ({
-          agentId: a.agentId,
-          status: a.status,
-          stale: Boolean(a.stale),
-          model: a.model || null,
-          framework: a.framework || null,
-          source: a.source || null,
-          lastSeenAt: a.lastSeenAt || null,
-          tasks: (costs.byAgent[a.agentId] || {}).tasks || 0,
-          tokens: (costs.byAgent[a.agentId] || {}).tokens || 0,
-        })),
-        byAgent: Object.fromEntries(
-          Object.entries(costs.byAgent).map(([id, v]) => [id, {
-            tokens: v.tokens, costUsd: v.costUsd, tasks: v.tasks,
-            done: v.done, pending: v.pending, running: v.running, failed: v.failed,
-          }]),
-        ),
+        agents: agentRows,
+        recentTasks,
       },
     };
   }

@@ -128,6 +128,35 @@ describe('心跳注册', () => {
     assert.equal(r.agent.lastSeenAt, nowMs);
     s.close();
   });
+
+  test('客户端时钟错乱不改变在线判定', () => {
+    // 在线与否由服务端「多久没听到它」决定。若用报文里自称的 reportedAt，
+    // 时钟偏快的 Agent 会把自己永久留在在线状态，偏慢的活着也被判离线。
+    const nowMs = 1793876108000;
+    const future = freshStore({ now: () => nowMs, staleSec: 900 });
+    future.applyHeartbeat({ payload: { agentId: 'a', status: 'online', reportedAt: nowMs + 86400000 } });
+    const fa = future.getAgent('a');
+    assert.equal(fa.status, 'online', '刚收到的心跳必须算在线');
+    assert.equal(fa.stale, false);
+    future.close();
+
+    const past = freshStore({ now: () => nowMs, staleSec: 900 });
+    past.applyHeartbeat({ payload: { agentId: 'a', status: 'online', reportedAt: nowMs - 86400000 } });
+    const pa = past.getAgent('a');
+    assert.equal(pa.status, 'online', '自称时间再旧，也是刚刚听到的');
+    assert.equal(pa.stale, false);
+    past.close();
+  });
+
+  test('自称的 reportedAt 仍原值进心跳流水（时间线显示它）', () => {
+    const nowMs = 1793876108000;
+    const s = freshStore({ now: () => nowMs, staleSec: 900 });
+    s.applyHeartbeat({ payload: { agentId: 'a', status: 'online', reportedAt: nowMs - 5000 } });
+    const beats = s.listHeartbeats('a');
+    assert.equal(beats[0].reportedAt, nowMs - 5000, '流水里保留客户端自称的时刻');
+    assert.equal(s.getAgent('a').lastSeenAt, nowMs, '而在线判定用服务端时刻');
+    s.close();
+  });
 });
 
 describe('心跳超时纠偏（读路径）', () => {

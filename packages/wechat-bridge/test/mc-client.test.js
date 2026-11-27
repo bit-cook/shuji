@@ -54,3 +54,13 @@ test('缺少配置直接报错', () => {
   assert.throws(() => createMcClient({ apiKey: 'k' }), /MC_BASE/);
   assert.throws(() => createMcClient({ base: 'http://x' }), /MC_API_KEY/);
 });
+
+test('超时必须为正数：0 或负数直接报错，不静默变成「每条都超时」', () => {
+  for (const bad of [0, -1, 'abc', '']) {
+    assert.throws(
+      () => createMcClient({ base: 'http://x', apiKey: 'k', timeoutMs: bad, fetchImpl: async () => ({}) }),
+      /MC_TIMEOUT_MS 必须为正数/,
+      `timeoutMs=${JSON.stringify(bad)}`,
+    );
+  }
+});

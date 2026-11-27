@@ -52,7 +52,10 @@ export async function askCardinal(
       /* 非 JSON 原样处理 */
     }
     if (!res.ok) {
-      throw new CardinalError(`枢机返回 ${res.status}: ${text.slice(0, 200)}`, res.status);
+      // 只带状态码，不回显对端响应体：桥这一侧的非 2xx 只有 unauthorized /
+      // invalid json / internal error 三种，带回正文没有任何信息量；而路径上
+      // 多一个反代时，它的错误页会被原样拼进聊天内容里。
+      throw new CardinalError(`枢机返回 HTTP ${res.status}`, res.status);
     }
     const reply = (data as { reply?: unknown })?.reply;
     if (typeof reply !== 'string') throw new CardinalError('枢机响应缺少 reply 字段');

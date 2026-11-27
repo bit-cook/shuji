@@ -26,13 +26,13 @@ function makeServer(store, extra = {}) {
   return createControlServer({ config, store, panel });
 }
 
-async function withServer(fn) {
+async function withServer(fn, extra = {}) {
   const os = require('node:os');
   const fs = require('node:fs');
   const path = require('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardinal-panel-'));
   const store = makeStore(dir);
-  const srv = makeServer(store);
+  const srv = makeServer(store, extra);
   await new Promise((r) => srv.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${srv.server.address().port}`;
   try {
@@ -94,6 +94,25 @@ test('GET /panel/api/snapshot：无会话 401', async () => {
     const res = await fetch(`${base}/panel/api/snapshot`);
     assert.equal(res.status, 401);
   });
+});
+
+test('GET /panel/api/session：未登录 200 + authenticated:false，并下发实际有效期', async () => {
+  // 登录表单上的「会话有效期 N」按这个值渲染。面板自己写死数字的话，
+  // 改 MC_PANEL_SESSION_TTL_MS 之后页面说的是旧值。
+  await withServer(async (base) => {
+    const res = await fetch(`${base}/panel/api/session`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.authenticated, false);
+    assert.equal(body.sessionTtlSec, DEFAULT_SESSION_TTL_MS / 1000);
+  });
+});
+
+test('GET /panel/api/session：有效期跟随配置，不写死', async () => {
+  await withServer(async (base) => {
+    const body = await (await fetch(`${base}/panel/api/session`)).json();
+    assert.equal(body.sessionTtlSec, 3600, '改 MC_PANEL_SESSION_TTL_MS 后必须原样下发');
+  }, { MC_PANEL_SESSION_TTL_MS: '3600000' });
 });
 
 test('面板页面：所有 fetch 都是绝对路径（/panel/ 带尾斜杠时不会拼错）', async () => {
@@ -187,12 +206,128 @@ test('快照：登录后拿得到汇总与 Agent 明细', async () => {
     assert.equal(body.totals.online, 2);
     assert.equal(body.totals.tokens, 1500);
     assert.equal(body.agents.length, 2);
-    assert.equal(body.byAgent['node-a'].tokens, 1200);
-    // 心跳详情可能带命令原文，不得进浏览器
+    assert.equal(body.totals.offline, 0);
+  });
+});
+
+test('快照：汇总与各行之和必须一致（同一份 Agent 列表算出）', async () => {
+  // 汇总与明细若分两次读 Agent 表，夹在中间的那次心跳只会进汇总不进行表格，
+  // KPI 总数与各行之和对不上——而这种不一致在页面上没有任何提示。
+  await withServer(async (base, store) => {
+    store.applyHeartbeat({ agentId: 'node-a', status: 'online', usage: { tokens: 1200, costUsd: 0.5 } });
+    store.applyHeartbeat({ agentId: 'node-b', status: 'online', usage: { tokens: 300, costUsd: 0.1 } });
+    const t = store.createTask({ agentId: 'node-a', title: 'x' });
+    store.claimTask(t.task.id, 'w');
+    store.completeTask(t.task.id, { status: 'done', tokens: 700, costUsd: 0.25 });
+    const { cookie } = await login(base);
+    const res = await fetch(`${base}/panel/api/snapshot`, { headers: { cookie: `${COOKIE_NAME}=${cookie}` } });
+    const body = await res.json();
+    const sumTokens = body.agents.reduce((n, a) => n + a.tokens, 0);
+    const sumCost = body.agents.reduce((n, a) => n + a.costUsd, 0);
+    assert.equal(body.totals.tokens, sumTokens, 'KPI 总数要等于各行之和');
+    assert.ok(Math.abs(body.totals.costUsd - sumCost) < 1e-9, '成本合计要等于各行之和');
+    assert.equal(body.totals.tasks, body.agents.reduce((n, a) => n + a.tasks, 0), '任务数要等于各行之和');
+    assert.equal(body.totals.tasksByStatus.done, 1);
+  });
+});
+
+test('快照：心跳 detail 与任务 result 都不得进浏览器', async () => {
+  // detail 里可能带心跳原文（命令、会话内容），result 里可能带命令输出。
+  // 面板只读也要按最小必要下发，否则一次快照就把这些带进浏览器。
+  await withServer(async (base, store) => {
+    store.applyHeartbeat({
+      agentId: 'node-a', status: 'online',
+      detail: { command: 'dispatch 夜间巡检', sessions: 7 },
+    });
+    const t = store.createTask({ agentId: 'node-a', title: '夜间巡检一次' });
+    store.claimTask(t.task.id, 'worker-1');
+    store.completeTask(t.task.id, { status: 'done', result: 'SECRET_OUTPUT', tokens: 42 });
+    const { cookie } = await login(base);
+    const res = await fetch(`${base}/panel/api/snapshot`, { headers: { cookie: `${COOKIE_NAME}=${cookie}` } });
+    const body = await res.json();
+    const joined = JSON.stringify(body);
+    assert.ok(!joined.includes('SECRET_OUTPUT'), '任务结果不得下发');
+    assert.ok(!joined.includes('夜间巡检一次') || joined.includes('title'), '标题可以下发，结果不行');
     for (const a of body.agents) {
-      assert.ok(!('detail' in a), 'Agent 明细不得包含 detail 字段');
-      assert.ok(!('heartbeats' in a), 'Agent 明细不得包含心跳流水');
+      assert.ok(!('detail' in a), 'Agent 不得包含 detail 原样字段');
+      // detail 里只挑排障需要的几项
+      for (const k of Object.keys(a)) {
+        assert.ok(!['command', 'payload', 'raw'].includes(k), '不得透传 detail 里的 ' + k);
+      }
     }
+    for (const r of body.recentTasks) {
+      assert.ok(!('result' in r), '任务不得包含 result');
+    }
+  });
+});
+
+test('快照：心跳流水只带时间与状态', async () => {
+  await withServer(async (base, store) => {
+    store.applyHeartbeat({ agentId: 'node-a', status: 'online', detail: { command: '敏感' } });
+    store.applyHeartbeat({ agentId: 'node-a', status: 'offline' });
+    const { cookie } = await login(base);
+    const res = await fetch(`${base}/panel/api/snapshot`, { headers: { cookie: `${COOKIE_NAME}=${cookie}` } });
+    const body = await res.json();
+    const a = body.agents.find((x) => x.agentId === 'node-a');
+    assert.ok(Array.isArray(a.heartbeats) && a.heartbeats.length >= 1, '应带心跳流水用于时间线');
+    for (const h of a.heartbeats) {
+      assert.deepEqual(Object.keys(h).sort(), ['at', 'status'], '流水项只含时间与状态');
+      assert.equal(typeof h.at, 'number');
+    }
+    // 新的在前，前端画时间线反过来
+    assert.ok(a.heartbeats[0].at >= a.heartbeats[a.heartbeats.length - 1].at);
+  });
+});
+
+test('快照：最近任务跨 Agent 按时间倒排，且带耗时', async () => {
+  await withServer(async (base, store) => {
+    store.applyHeartbeat({ agentId: 'node-a', status: 'online' });
+    store.applyHeartbeat({ agentId: 'node-b', status: 'online' });
+    const t1 = store.createTask({ agentId: 'node-a', title: '第一个' });
+    const t2 = store.createTask({ agentId: 'node-b', title: '第二个' });
+    store.claimTask(t1.task.id, 'w');
+    store.completeTask(t1.task.id, { status: 'done', tokens: 10 });
+    const { cookie } = await login(base);
+    const res = await fetch(`${base}/panel/api/snapshot`, { headers: { cookie: `${COOKIE_NAME}=${cookie}` } });
+    const body = await res.json();
+    assert.ok(body.recentTasks.length >= 2);
+    const ids = body.recentTasks.map((r) => r.id);
+    assert.ok(ids.indexOf(t2.task.id) < ids.indexOf(t1.task.id), '新的在前');
+    const done = body.recentTasks.find((r) => r.id === t1.task.id);
+    assert.equal(done.status, 'done');
+    assert.equal(done.tokens, 10);
+    assert.equal(typeof done.durationMs, 'number', '已完成任务应带耗时');
+    const open = body.recentTasks.find((r) => r.id === t2.task.id);
+    assert.equal(open.durationMs, null, '未完成任务没有耗时');
+  });
+});
+
+test('快照：心跳与任务用量分开给，前端不必自己减', async () => {
+  await withServer(async (base, store) => {
+    store.applyHeartbeat({ agentId: 'node-a', status: 'online', usage: { tokens: 100, costUsd: 0.1 } });
+    const t = store.createTask({ agentId: 'node-a', title: 'x' });
+    store.claimTask(t.task.id, 'w');
+    store.completeTask(t.task.id, { status: 'done', tokens: 50, costUsd: 0.05 });
+    const { cookie } = await login(base);
+    const res = await fetch(`${base}/panel/api/snapshot`, { headers: { cookie: `${COOKIE_NAME}=${cookie}` } });
+    const a = (await res.json()).agents.find((x) => x.agentId === 'node-a');
+    assert.equal(a.heartbeatTokens, 100);
+    assert.equal(a.taskTokens, 50);
+    assert.equal(a.tokens, 150);
+    assert.ok(Math.abs(a.costUsd - 0.15) < 1e-9, '成本应合并心跳与任务');
+  });
+});
+
+test('快照：含控制面自身的行数与心跳超时设定', async () => {
+  await withServer(async (base, store) => {
+    store.applyHeartbeat({ agentId: 'node-a', status: 'online' });
+    const { cookie } = await login(base);
+    const res = await fetch(`${base}/panel/api/snapshot`, { headers: { cookie: `${COOKIE_NAME}=${cookie}` } });
+    const body = await res.json();
+    assert.ok(body.server.heartbeatRows >= 1);
+    assert.ok(body.server.taskRows >= 0);
+    assert.equal(typeof body.staleSec, 'number');
+    assert.equal(typeof body.generatedAt, 'string');
   });
 });
 

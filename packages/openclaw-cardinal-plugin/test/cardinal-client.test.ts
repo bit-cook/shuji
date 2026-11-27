@@ -36,11 +36,18 @@ test('无 token 时不带 Authorization 头', async () => {
   assert.equal(calls[0]!.opts.headers?.Authorization, undefined);
 });
 
-test('非 2xx 抛 CardinalError 并带 status', async () => {
-  const { impl } = stubFetch(async () => ({ ok: false, status: 502, async text() { return 'bad gateway'; } }) as unknown as Response);
+test('非 2xx 抛 CardinalError 并带 status，且不回显对端响应体', async () => {
+  const { impl } = stubFetch(async () => ({ ok: false, status: 502, async text() { return '<html>bad gateway</html>'; } }) as unknown as Response);
   await assert.rejects(
     () => askCardinal({ base: 'http://mc', fetchImpl: impl }, { from: 'u', text: '/list' }),
-    (e) => e instanceof CardinalError && e.status === 502 && /502/.test(e.message),
+    (e) => {
+      assert.ok(e instanceof CardinalError);
+      assert.equal(e.status, 502);
+      assert.match(e.message, /502/);
+      // 反代的错误页会被原样拼进聊天内容里，所以只带状态码
+      assert.ok(!e.message.includes('bad gateway'), '不得回显对端响应体');
+      return true;
+    },
   );
 });
 

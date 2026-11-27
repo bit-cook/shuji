@@ -64,17 +64,30 @@ function isPublicHost(host) {
   return h === '' || h === '0.0.0.0' || h === '::' || h === '::0' || h === '*';
 }
 
-function guardPublicBind(host, env = process.env) {
-  if (!isPublicHost(host)) return;
-  if (String(env.ALLOW_PUBLIC_BIND || '') === '1') {
-    process.stderr.write('[warn] 已按 ALLOW_PUBLIC_BIND=1 绑定通配地址——确认该网卡不是公网\n');
-    return;
-  }
-  throw new ConfigError([
+/**
+ * 通配地址的拒绝理由（数组，逐行给运维看）；放行返回 null。
+ * parseConfig 与 guardPublicBind 共用这一处：红线口径分叉的话，
+ * 「--check 说可以」和「真启动时抛错」就会对不上。
+ */
+function publicBindError(host, env = process.env) {
+  if (!isPublicHost(host)) return null;
+  if (String(env.ALLOW_PUBLIC_BIND || '') === '1') return null;
+  return [
     `拒绝绑定 ${host}：控制面端口不得暴露公网（红线）。`,
     '  跨主机请绑 Tailscale 网卡地址（hostname -I 查 100.x.x.x），或保持 MC_HOST=127.0.0.1；',
     '  确需通配绑定时显式设置 ALLOW_PUBLIC_BIND=1。',
-  ]);
+  ];
+}
+
+function guardPublicBind(host, env = process.env) {
+  const msg = publicBindError(host, env);
+  if (!msg) {
+    if (isPublicHost(host)) {
+      process.stderr.write('[warn] 已按 ALLOW_PUBLIC_BIND=1 绑定通配地址——确认该网卡不是公网\n');
+    }
+    return;
+  }
+  throw new ConfigError(msg);
 }
 
 /**
@@ -164,15 +177,11 @@ function parseConfig(env = process.env, { cwd = process.cwd() } = {}) {
     if (!isNumericLiteral(env[key])) errors.push(`${key} 不是数字：${env[key]}`);
   }
 
-  if (!apiKey && !errors.some((e) => e.includes('MC_API_KEY'))) {
-    errors.push('MC_API_KEY 未配置（控制面 API Key，红线：无鉴权即全局可下令）');
-  }
   if (!auditFile || auditFile === 'none') {
     warnings.push('审计已关闭（MC_AUDIT_LOG=none）：控制面操作将无留痕，仅建议调试时使用');
   }
-  if (isPublicHost(host) && String(env.ALLOW_PUBLIC_BIND || '') !== '1') {
-    errors.push(`拒绝绑定 ${host}：控制面端口不得暴露公网（红线），需显式 ALLOW_PUBLIC_BIND=1`);
-  }
+  const bindMsg = publicBindError(host, env);
+  if (bindMsg) errors.push(...bindMsg);
 
   return {
     config: {
@@ -204,5 +213,5 @@ function parseConfig(env = process.env, { cwd = process.cwd() } = {}) {
 }
 
 module.exports = {
-  DEFAULTS, ConfigError, parseConfig, guardPublicBind, isPublicHost, num, bool, isNumericLiteral,
+  DEFAULTS, ConfigError, parseConfig, guardPublicBind, publicBindError, isPublicHost, num, bool, isNumericLiteral,
 };

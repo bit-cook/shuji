@@ -43,7 +43,8 @@ export function extractCommand(body: string): string | null {
         if (rest.startsWith('/')) line = rest;
       }
     }
-    if (LINE_COMMAND_RE.test(line)) return line.length > 0 ? line : null;
+    // 正则要求行首就是 /命令词，匹配上的行必然非空
+    if (LINE_COMMAND_RE.test(line)) return line;
   }
   return null;
 }

@@ -166,14 +166,13 @@ def build_payload(cfg: Config, status: str, detail: dict) -> dict:
 def post_heartbeat(
     cfg: Config, status: str, detail: dict, urlopen=urllib.request.urlopen, dry_run: bool = False
 ) -> dict:
-    body = json.dumps(build_payload(cfg, status, detail)).encode("utf-8")
+    payload = build_payload(cfg, status, detail)
     if dry_run:
-        log.info(json.dumps({"event": "dry-run", "payload": build_payload(cfg, status, detail)},
-                            ensure_ascii=False))
+        log.info(json.dumps({"event": "dry-run", "payload": payload}, ensure_ascii=False))
         return {"ok": True, "dryRun": True}
     req = urllib.request.Request(
         cfg.mc_base + "/api/agents/heartbeat",
-        data=body,
+        data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "Authorization": "Bearer " + cfg.mc_api_key,

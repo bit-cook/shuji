@@ -138,10 +138,11 @@ function createRouter({
         const id = parts[1];
         const title = parts.slice(2).join(' ');
         if (!id || !title) return '用法：/dispatch <agentId> <任务内容>';
-        const task = { agentId: id, title, createdAt: now() };
+        // 只传 agentId 与 title：创建时刻由控制面自己定（服务端 now()）。
+        // 客户端带上 createdAt 并不会被采用，写在这里只会让人以为桥能决定任务时间。
         let r;
         try {
-          r = await mc.post('/api/tasks', task);
+          r = await mc.post('/api/tasks', { agentId: id, title });
         } catch (e) {
           // 控制面会对未注册 Agent 回 404：这是打字错误，不该显示成「管理面返回 404」
           if (e && e.status === 404) {

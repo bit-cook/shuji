@@ -82,7 +82,21 @@ function createMockTelegram({ failFirstGetUpdates = false } = {}) {
   return {
     state,
     push,
-    listen: () => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port))),
+    // 与 mock-ilink 同款：监听失败立刻 reject，不挂 error 的话 Promise 永不
+    // resolve，测试会表现成挂住而不是报错
+    listen: () => new Promise((resolve, reject) => {
+      const onErr = (e) => reject(new Error('mock telegram 监听失败：' + e.message));
+      server.once('error', onErr);
+      server.listen(0, '127.0.0.1', () => {
+        server.removeListener('error', onErr);
+        const addr = server.address();
+        if (!addr || typeof addr.port !== 'number') {
+          reject(new Error('mock telegram 监听后没拿到端口：' + JSON.stringify(addr)));
+          return;
+        }
+        resolve(addr.port);
+      });
+    }),
     close: () => new Promise((r) => {
       if (server.closeAllConnections) server.closeAllConnections();
       server.close(r);

@@ -23,6 +23,8 @@
  *   2. get_updates_buf 是服务端的同步游标，必须原样回传。丢了它服务端会重放积压。
  */
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const DEFAULT_BASE = 'https://ilinkai.weixin.qq.com';
 const DEFAULT_BOT_TYPE = '3';
@@ -97,8 +99,7 @@ function randomUinB64() {
 /** 读本包 version，作为 iLink-App-ClientVersion 与 base_info 的版本来源。 */
 function bridgeVersion() {
   try {
-    const pkg = JSON.parse(require('node:fs').readFileSync(
-      require('node:path').join(__dirname, '..', 'package.json'), 'utf8'));
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
     return typeof pkg.version === 'string' && pkg.version ? pkg.version : '0.0.0';
   } catch { return '0.0.0'; }
 }

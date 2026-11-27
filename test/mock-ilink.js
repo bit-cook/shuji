@@ -140,7 +140,22 @@ function createMockIlink({
   return {
     state,
     pushUserText,
-    listen: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
+    // listen 失败必须立刻 reject：不挂 error 监听的话，端口分配失败时这个
+    // Promise 永远不 resolve，测试表现成「挂住」——最难查的一种失败形态，
+    // 而且会把同一次 npm test 里其它文件的结果一起拖没。
+    listen: () => new Promise((resolve, reject) => {
+      const onErr = (e) => reject(new Error('mock iLink 监听失败：' + e.message));
+      server.once('error', onErr);
+      server.listen(0, '127.0.0.1', () => {
+        server.removeListener('error', onErr);
+        const addr = server.address();
+        if (!addr || typeof addr.port !== 'number') {
+          reject(new Error('mock iLink 监听后没拿到端口：' + JSON.stringify(addr)));
+          return;
+        }
+        resolve(addr.port);
+      });
+    }),
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }

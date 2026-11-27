@@ -249,11 +249,11 @@ function createStore({
     VALUES (?, ?, ?, 'pending', ?, ?)
   `);
   const stmtGetTask = db.prepare('SELECT * FROM tasks WHERE id = ?');
-  const stmtTasksByAgent = db.prepare('SELECT * FROM tasks WHERE agentId = ? ORDER BY createdAt DESC, id DESC LIMIT ?');
+  const stmtTasksByAgent = db.prepare('SELECT * FROM tasks WHERE agentId = ? ORDER BY createdAt DESC, rowid DESC LIMIT ?');
   const stmtCountTasks = db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE agentId = ?');
   const stmtPruneTasks = db.prepare(`
     DELETE FROM tasks WHERE agentId = ? AND id NOT IN (
-      SELECT id FROM tasks WHERE agentId = ? ORDER BY createdAt DESC, id DESC LIMIT ?
+      SELECT id FROM tasks WHERE agentId = ? ORDER BY createdAt DESC, rowid DESC LIMIT ?
     )
   `);
   const stmtClaimTask = db.prepare(`
@@ -291,6 +291,14 @@ function createStore({
            SUM(tokens)  AS tokens,
            SUM(costUsd) AS costUsd
       FROM tasks GROUP BY agentId
+  `);
+  // 面板要「最近做了什么」，与「某个 Agent 做过什么」是两个不同的查询角度：
+  // 前者跨 Agent 按时间倒排，后者按 Agent 分组。
+  // 同毫秒创建的任务用 rowid（插入顺序）分先后；id 的尾段是随机 hex，不可比。
+  const stmtRecentTasks = db.prepare('SELECT * FROM tasks ORDER BY createdAt DESC, rowid DESC LIMIT ?');
+  const stmtHeartbeatsByAgent = db.prepare(`
+    SELECT agentId, status, reportedAt FROM heartbeats
+     WHERE agentId = ? ORDER BY reportedAt DESC, id DESC LIMIT ?
   `);
 
   function toAgent(row, at) {
@@ -347,7 +355,11 @@ function createStore({
       hb.status,
       hb.usage ? hb.usage.tokens : 0,
       hb.usage ? hb.usage.costUsd : 0,
-      reportedAt,
+      // lastSeenAt 用服务端收到心跳的时刻，不用报文里自称的 reportedAt：
+      // 「还在线吗」是「我们多久没听到它」这件服务端事实，交给客户端时钟
+      // 决定，等于让一个配错时间的 Agent 把自己永久留在在线状态，或把
+      // 活着的自己报成离线。reportedAt 仍按原值进心跳流水，时间线照旧显示它。
+      at,
       detailJson,
       prev ? Number(prev.registeredAt) : at,
       at,
@@ -382,6 +394,26 @@ function createStore({
   function listTasks(agentId, { limit = 20 } = {}) {
     const n = Math.max(1, Math.min(500, nonNegInt(limit, 20) || 20));
     return stmtTasksByAgent.all(String(agentId || ''), n).map(toTask);
+  }
+
+  /** 跨 Agent 的最近任务，按创建时间倒排。面板「最近任务」表用这个。 */
+  function listRecentTasks({ limit = 50 } = {}) {
+    const n = Math.max(1, Math.min(200, nonNegInt(limit, 50) || 50));
+    return stmtRecentTasks.all(n).map(toTask);
+  }
+
+  /**
+   * 某个 Agent 的心跳流水，新的在前。
+   * 面板用它画心跳时间线：光看「当前离线」看不出是什么时候开始不跳的，
+   * 也就分不清是「刚重启」还是「已经挂了半小时」。
+   */
+  function listHeartbeats(agentId, { limit = 60 } = {}) {
+    const n = Math.max(1, Math.min(500, nonNegInt(limit, 60) || 60));
+    return stmtHeartbeatsByAgent.all(String(agentId || ''), n).map((r) => ({
+      agentId: r.agentId,
+      status: r.status,
+      reportedAt: Number(r.reportedAt),
+    }));
   }
 
   function getTask(id) {
@@ -448,9 +480,14 @@ function createStore({
     return { ok: true, task: getTask(id) };
   }
 
-  function costSummary() {
+  /**
+   * 用量汇总。agentsList 可传入已取到的 Agent 列表：快照这类「既要 Agent 行
+   * 又要汇总」的调用方不必再全表扫一遍，也避免两次读取之间夹进一次心跳，
+   * 使 KPI 总数与表格各行对不上。
+   */
+  function costSummary(agentsList) {
     const at = now();
-    const agents = listAgents();
+    const agents = Array.isArray(agentsList) ? agentsList : listAgents();
     const rows = stmtTaskAgg.all();
     const byAgent = {};
     let totalTokens = 0;
@@ -520,7 +557,7 @@ function createStore({
   }
 
   return {
-    applyHeartbeat, listAgents, getAgent, listTasks, getTask,
+    applyHeartbeat, listAgents, getAgent, listTasks, listRecentTasks, listHeartbeats, getTask,
     createTask, claimTask, completeTask, costSummary, counts, pruneTasks, close,
     pruneHeartbeats,
     isOpenStatus: (s) => OPEN_STATUS.has(s),

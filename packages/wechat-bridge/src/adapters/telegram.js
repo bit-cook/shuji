@@ -123,7 +123,7 @@ function createTelegramAdapter({
             cur = backlog[backlog.length - 1].update_id + 1;
             log.info('telegram: 已跳过宕机期间积压', { offsetAdvancedTo: cur });
           }
-        } catch (e) { /* 丢弃失败不阻塞启动 */ }
+        } catch { /* 丢弃失败不阻塞启动 */ }
       }
       log.info('telegram: 开始长轮询', { apiBase });
       while (!stopped) {
