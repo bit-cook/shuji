@@ -80,18 +80,21 @@ test('start：收到消息即处理，并把服务端游标原样回传', async 
   const handle = adapter.start();
   try {
     ilink.pushUserText({ from: 'wx-1', text: '/ping' });
-    // 第一轮轮询时适配器手里的游标还是空的（服务端还没给过任何值），
-    // 所以必须等**第二轮**发出去，才能验证「上一轮收到的游标被原样带回」。
-    // 只看最后一票的话，消息刚到就跑完断言时会正好落在第一票上——那是个假失败。
+    // 先等回复落定（连拍合并下回复在「发送前复查」那一轮之后才发出，
+    // 所以不能拿轮询次数当回复已发的信号），再验证游标回传。
     const deadline = Date.now() + 5000;
-    while (ilink.state.getUpdatesCalls < 2 && Date.now() < deadline) {
+    while (ilink.state.sent.length < 1 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 20));
     }
     assert.equal(ilink.state.sent.length, 1, '消息应被处理并回复');
     assert.equal(ilink.state.sent[0].to_user_id, 'wx-1');
+    // 回复发出后至少还有一次后续轮询，它携带的游标必须来自上一轮
+    while (ilink.state.getUpdatesCalls < 2 && Date.now() < deadline + 5000) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
     assert.ok(
       ilink.state.getUpdatesCalls >= 2,
-      '应已发起第二轮轮询（否则无从验证游标回传）',
+      '应已发起后续轮询（否则无从验证游标回传）',
     );
     assert.ok(
       ilink.state.lastGetUpdatesBody.get_updates_buf.startsWith('buf-'),

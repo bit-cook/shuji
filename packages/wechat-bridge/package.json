@@ -1,7 +1,7 @@
 {
   "name": "wechat-bridge",
-  "version": "0.3.0",
-  "description": "枢机 · Cardinal — 命令路由：微信（iLink 原生）/ Telegram / 企业微信 / HTTP 多入口（白名单 / 八条命令 / 危险命令二次确认 / 审计）",
+  "version": "0.4.0",
+  "description": "\u67a2\u673a \u00b7 Cardinal \u2014 \u547d\u4ee4\u8def\u7531\uff1a\u5fae\u4fe1\uff08iLink \u539f\u751f\uff09/ Telegram / \u4f01\u4e1a\u5fae\u4fe1 / HTTP \u591a\u5165\u53e3\uff08\u767d\u540d\u5355 / \u516b\u6761\u547d\u4ee4 / \u5371\u9669\u547d\u4ee4\u4e8c\u6b21\u786e\u8ba4 / \u5ba1\u8ba1\uff09",
   "license": "MIT",
   "main": "src/index.js",
   "bin": {

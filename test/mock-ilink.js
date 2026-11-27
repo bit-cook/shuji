@@ -25,6 +25,7 @@ function createMockIlink({
     lastHeaders: null,
     lastGetUpdatesBody: null,
     statusIndex: 0,
+    baseUrl: '',
   };
   const waiters = [];
 
@@ -35,10 +36,11 @@ function createMockIlink({
   }
 
   /** 推一条「用户发来的文本消息」。item_list 用真实的 iLink 形状。 */
-  function pushUserText({ from, text, messageId = 'm' + (state.msgs.length + 1), groupId = '', contextToken = '' }) {
+  function pushUserText({ from, text, messageId, groupId = '', contextToken = '' }) {
+    state.msgSeq = (state.msgSeq || 0) + 1;
     state.msgs.push({
-      seq: state.msgs.length + 1,
-      message_id: messageId,
+      seq: state.msgSeq,
+      message_id: messageId || 'm' + state.msgSeq,
       from_user_id: from,
       to_user_id: 'bot-self',
       client_id: 'c1',
@@ -51,6 +53,51 @@ function createMockIlink({
       item_list: [{ type: 1, msg_id: 'i' + state.msgs.length, text_item: { text } }],
       context_token: contextToken,
       run_id: 'r1',
+    });
+    flush();
+  }
+
+  /** 推一条「用户发来的媒体消息」（图片/文件/视频/语音）。 */
+  function pushUserMedia({ from, itemType = 2, messageId, contextToken = '', text = '' }) {
+    state.msgSeq = (state.msgSeq || 0) + 1;
+    const mid = messageId || 'm' + state.msgSeq;
+    const key = { 2: 'image_item', 3: 'voice_item', 4: 'file_item', 5: 'video_item' }[itemType];
+    // aes_key 按协议事实是 base64(hex 字符串)，不是 base64(密钥字节)
+    // full_url 指向桩自己的 CDN 路由（下载走它，不打真 CDN）
+    const sub = {
+      media: {
+        full_url: `${state.baseUrl}/c2c/download?encrypted_query_param=eqp-${mid}`,
+        encrypt_query_param: 'eqp-' + mid,
+        aes_key: Buffer.from('0123456789abcdef0123456789abcdef', 'ascii').toString('base64'),
+        encrypt_type: 1,
+      },
+    };
+    if (itemType === 4) sub.file_name = 'report.xlsx';
+    if (itemType === 3) { sub.text = text; sub.playtime = 3000; }
+    state.msgs.push({
+      seq: state.msgSeq,
+      message_id: mid,
+      from_user_id: from,
+      to_user_id: 'bot-self',
+      create_time_ms: 1700000000000,
+      session_id: 's1',
+      group_id: '',
+      message_type: 1,
+      item_list: [{ type: itemType, msg_id: 'i' + state.msgSeq, [key]: sub }],
+      context_token: contextToken,
+    });
+    flush();
+  }
+
+  /** 推一条「机器人自己的消息回显」——服务端对已投递消息的确认。 */
+  function pushBotEcho({ messageId, text = '' }) {
+    state.msgs.push({
+      seq: state.msgs.length + 1,
+      message_id: messageId,
+      from_user_id: 'bot-self',
+      to_user_id: 'wx-1',
+      message_type: 2,
+      item_list: text ? [{ type: 1, text_item: { text } }] : [],
     });
     flush();
   }
@@ -127,9 +174,34 @@ function createMockIlink({
         }, EMPTY_AFTER_MS);
         return;
       }
+      if (url.pathname.endsWith('/getconfig')) {
+        state.getConfigCalls = (state.getConfigCalls || 0) + 1;
+        json(200, { ret: 0, typing_ticket: 'ticket-' + (state.getConfigCalls) });
+        return;
+      }
+      if (url.pathname.endsWith('/sendtyping')) {
+        state.typing = state.typing || [];
+        state.typing.push(parsed);
+        json(200, { ret: 0 });
+        return;
+      }
       if (url.pathname.endsWith('/sendmessage')) {
         state.sent.push(parsed.msg);
         json(200, { ret: 0, message_id: 'sent-' + state.sent.length, errmsg: 'ok' });
+        return;
+      }
+      // CDN 下载路由：按固定密钥把已知明文加密后返回（media.aes_key 对应该密钥）
+      if (url.pathname.endsWith('/c2c/download')) {
+        const { createCipheriv } = require('node:crypto');
+        const key = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
+        const plain = Buffer.from('fake-media-payload-0123456789');
+        const cipher = createCipheriv('aes-128-ecb', key, null);
+        const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(enc.length),
+        });
+        res.end(enc);
         return;
       }
       json(404, { ret: 404, errmsg: 'unknown endpoint: ' + url.pathname });
@@ -140,6 +212,8 @@ function createMockIlink({
   return {
     state,
     pushUserText,
+    pushUserMedia,
+    pushBotEcho,
     // listen 失败必须立刻 reject：不挂 error 监听的话，端口分配失败时这个
     // Promise 永远不 resolve，测试表现成「挂住」——最难查的一种失败形态，
     // 而且会把同一次 npm test 里其它文件的结果一起拖没。
@@ -153,6 +227,7 @@ function createMockIlink({
           reject(new Error('mock iLink 监听后没拿到端口：' + JSON.stringify(addr)));
           return;
         }
+        state.baseUrl = `http://127.0.0.1:${addr.port}`;
         resolve(addr.port);
       });
     }),

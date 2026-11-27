@@ -96,6 +96,11 @@ function randomUinB64() {
   return Buffer.from(crypto.randomBytes(4).readUInt32BE(0).toString(10), 'utf8').toString('base64');
 }
 
+/** 发送用的客户端幂等 id。服务端按 client_id 去重——重发带同一个 id 不会双投。 */
+function randomClientId() {
+  return `cardinal-wechat-${crypto.randomBytes(4).toString('hex')}`;
+}
+
 /** 读本包 version，作为 iLink-App-ClientVersion 与 base_info 的版本来源。 */
 function bridgeVersion() {
   try {
@@ -213,8 +218,12 @@ function createIlinkClient({
     /**
      * 收消息（长轮询）。客户端超时是正常控制流：返回空响应让调用方立刻再轮，
      * 与 Telegram 适配器同构。get_updates_buf 原样带回。
+     *
      * ret 非 0 是服务端的错误应答，按异常抛出交给退避逻辑——把它当「没有消息」
      * 会让令牌失效、账号被封这类故障表现为「机器人在线但谁都不理」。
+     * 唯一例外是 -14（令牌陈旧）：社区实现确认它是「暂停后用同一令牌再试」
+     * 的半衰状态，不是「立刻重扫」。这里不抛错，返回 staleToken 标记，
+     * 由适配器的陈旧窗口决定是继续轮还是告警——瞬时 -14 不该把用户赶去重扫。
      */
     async getUpdates(getUpdatesBuf = '', { signal, timeoutMs = LONG_POLL_TIMEOUT_MS } = {}) {
       try {
@@ -223,6 +232,11 @@ function createIlinkClient({
           base_info: { channel_version: CHANNEL_VERSION, bot_agent: botAgent || BOT_AGENT },
         }, { timeoutMs, signal });
         const ret = resp && resp.ret;
+        const code = resp && resp.code;
+        if ((ret !== undefined && ret !== null && Number(ret) === -14)
+            || (code !== undefined && code !== null && Number(code) === -14)) {
+          return { ret: -14, code: -14, staleToken: true, msgs: [], get_updates_buf: getUpdatesBuf };
+        }
         if (ret !== undefined && ret !== null && Number(ret) !== 0) {
           const err = new Error(`getupdates ret=${ret} errmsg=${(resp && resp.errmsg) || '(none)'}`);
           err.ilink = resp;
@@ -237,12 +251,85 @@ function createIlinkClient({
       }
     },
 
-    /** 发一条文本消息给指定用户。 */
-    async sendText(toUserId, text, { token: tok, contextToken } = {}) {
+    /**
+     * 取某个用户的配置（typing_ticket）。无副作用、不碰消息游标，
+     * 因此也用作令牌在线探活（health）。
+     */
+    async getConfig(toUserId, contextToken, { token: tok, timeoutMs = CONFIG_TIMEOUT_MS } = {}) {
+      return call('ilink/bot/getconfig', {
+        ilink_user_id: String(toUserId),
+        context_token: contextToken ? String(contextToken) : '',
+      }, { token: tok, timeoutMs });
+    },
+
+    /**
+     * 显示/取消「正在输入」。纯装饰：失败绝不影响正常回复，调用方应忽略错误。
+     * 票据（typing_ticket）由适配器缓存 9 分钟；失效时调用方负责强制刷新重试。
+     */
+    async setTyping(toUserId, status, { token: tok, typingTicket, timeoutMs = CONFIG_TIMEOUT_MS } = {}) {
+      const s = { start: 1, stop: 2 }[String(status)];
+      if (!s) throw new Error(`setTyping: 非法状态 ${status}`);
+      if (!typingTicket) throw new Error('setTyping: 缺少 typing_ticket');
+      const resp = await call('ilink/bot/sendtyping', {
+        ilink_user_id: String(toUserId),
+        typing_ticket: String(typingTicket),
+        status: s,
+      }, { token: tok, timeoutMs });
+      if (resp && resp.ret && resp.ret !== 0) {
+        const err = new Error(`sendtyping ret=${resp.ret} errmsg=${resp.errmsg || '(none)'}`);
+        err.ilink = resp;
+        throw err;
+      }
+      return resp;
+    },
+
+    /** 令牌在线探活：用已缓存的 context_token 做一次 getconfig。 */
+    async probeToken(contextToken, { token: tok, timeoutMs = CONFIG_TIMEOUT_MS } = {}) {
+      if (!contextToken) return { ok: false, reason: 'no_context_token' };
+      try {
+        const resp = await this.getConfig('probe', contextToken, { token: tok, timeoutMs });
+        if (resp && (Number(resp.code) === -14 || Number(resp.ret) === -14)) {
+          return { ok: false, reason: 'expired', data: resp };
+        }
+        if (resp && resp.typing_ticket) return { ok: true, data: resp };
+        return { ok: false, reason: 'unclear', data: resp };
+      } catch (e) {
+        return { ok: false, reason: 'network', error: String(e && e.message || e) };
+      }
+    },
+
+    /**
+     * 发一条文本消息给指定用户。
+     * client_id 必须带：服务端按它去重，是「发送成功但不回回执」时防双发的
+     * 唯一凭据（社区实现的实测结论）。调用方可用同一 id 重发，服务端去重。
+     * message_state: 2 是正常发送态（对端枚举）。
+     */
+    async sendText(toUserId, text, { token: tok, contextToken, clientId } = {}) {
       const msg = {
         to_user_id: String(toUserId),
+        client_id: clientId || randomClientId(),
         message_type: MSG_TYPE.BOT,
+        message_state: 2,
         item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: String(text) } }],
+      };
+      if (contextToken) msg.context_token = contextToken;
+      const resp = await call('ilink/bot/sendmessage', { msg }, { token: tok });
+      if (resp && resp.ret && resp.ret !== 0) {
+        const err = new Error(`sendMessage ret=${resp.ret} errmsg=${resp.errmsg || '(none)'}`);
+        err.ilink = resp;
+        throw err;
+      }
+      return resp;
+    },
+
+    /** 发一个任意消息 item（图片/文件/视频/语音）。其余语义同 sendText。 */
+    async sendItem(toUserId, item, { token: tok, contextToken, clientId } = {}) {
+      const msg = {
+        to_user_id: String(toUserId),
+        client_id: clientId || randomClientId(),
+        message_type: MSG_TYPE.BOT,
+        message_state: 2,
+        item_list: [item],
       };
       if (contextToken) msg.context_token = contextToken;
       const resp = await call('ilink/bot/sendmessage', { msg }, { token: tok });
@@ -256,7 +343,10 @@ function createIlinkClient({
   };
 }
 
-/** 从 getupdates 的 msgs 里取出「用户发来的文本」。非文本/机器人自己的消息一律忽略。 */
+/**
+ * 从 getupdates 的 msgs 里取出「用户发来的文本」。非文本/机器人自己的消息一律忽略。
+ * （命令协议的纯文本快路径；富媒体路径见 extractInbound。）
+ */
 function extractTextMessages(msgs) {
   const out = [];
   for (const m of (msgs || [])) {
@@ -284,7 +374,81 @@ function extractTextMessages(msgs) {
   return out;
 }
 
+/**
+ * 富媒体版的入站提取：一条消息的每个 item 一个条目（文本/语音转写/图片/
+ * 文件/视频/未知类型），外加消息级的 from/context_token/引用关系。
+ *
+ * 与 extractTextMessages 的分工：那个服务命令协议（只要文本），这个服务
+ * 「用户给机器人发了什么」的全貌——媒体下载、收据、审计都靠它。未知 item
+ * 类型不静默丢弃：带 [未知消息类型 N] 占位，游标该推进照常推进，但机器人
+ * 至少「知道有东西来过」。
+ */
+function extractInbound(msgs) {
+  const out = [];
+  for (const m of (msgs || [])) {
+    if (!m || typeof m !== 'object') continue;
+    if (m.message_type !== MSG_TYPE.USER) continue; // 2=机器人自己的回显，不是入站
+    const from = m.from_user_id ? String(m.from_user_id) : '';
+    if (!from) continue;
+    const base = {
+      messageId: m.message_id ? String(m.message_id) : '',
+      from,
+      to: m.to_user_id ? String(m.to_user_id) : '',
+      sessionId: m.session_id ? String(m.session_id) : '',
+      groupId: m.group_id ? String(m.group_id) : '',
+      contextToken: m.context_token ? String(m.context_token) : '',
+      createTimeMs: Number(m.create_time_ms) || 0,
+      items: [],
+    };
+    for (const item of (m.item_list || [])) {
+      if (!item || typeof item !== 'object') continue;
+      const t = Number(item.type) || 0;
+      if (t === ITEM_TYPE.TEXT) {
+        const text = (item.text_item && item.text_item.text) || '';
+        if (text) base.items.push({ kind: 'text', text: String(text) });
+        continue;
+      }
+      if (t === ITEM_TYPE.VOICE) {
+        const vi = item.voice_item || {};
+        base.items.push({
+          kind: 'voice',
+          text: vi.text ? String(vi.text) : '', // 服务端可能带转写文本
+          playtimeMs: Number(vi.playtime) || 0,
+          item, itemType: t,
+        });
+        continue;
+      }
+      if (t === ITEM_TYPE.IMAGE || t === ITEM_TYPE.FILE || t === ITEM_TYPE.VIDEO) {
+        base.items.push({
+          kind: { [ITEM_TYPE.IMAGE]: 'image', [ITEM_TYPE.FILE]: 'file', [ITEM_TYPE.VIDEO]: 'video' }[t],
+          fileName: t === ITEM_TYPE.FILE ? String((item.file_item && item.file_item.file_name) || '') : '',
+          item, itemType: t,
+        });
+        continue;
+      }
+      base.items.push({ kind: 'unknown', itemType: t, text: `[未知消息类型 ${t}]`, item });
+    }
+    // 引用关系（ref_msg）：原文不在这里，靠 QuoteCache 还原；只带结构与 id
+    const refs = [];
+    for (const item of (m.item_list || [])) {
+      const ref = item && item.ref_msg;
+      if (ref && typeof ref === 'object') {
+        const ri = ref.message_item || {};
+        refs.push({
+          msgId: ri.msg_id != null ? String(ri.msg_id) : '',
+          svrId: ref.svr_id != null ? String(ref.svr_id) : '',
+          title: ref.title ? String(ref.title) : '',
+        });
+      }
+    }
+    if (refs.length) base.refs = refs;
+    if (base.items.length) out.push(base);
+  }
+  return out;
+}
+
 module.exports = {
-  createIlinkClient, parseLossless, extractTextMessages, encodeClientVersion,
+  createIlinkClient, parseLossless, extractTextMessages, extractInbound, encodeClientVersion,
+  randomClientId,
   DEFAULT_BASE, DEFAULT_BOT_TYPE, CHANNEL_VERSION, ILINK_APP_ID, ITEM_TYPE, MSG_TYPE, LOSSLESS_ID_FIELDS,
 };

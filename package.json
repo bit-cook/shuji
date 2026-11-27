@@ -1,8 +1,8 @@
 {
   "name": "shuji",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
-  "description": "枢机 · Cardinal — Agent OS 控制面实现：Mission-Control（SQLite + 网页面板）、命令路由（微信 iLink 原生 / Telegram / 企业微信 / HTTP 多入口）、Hermes 心跳 Sidecar、部署清单",
+  "description": "\u67a2\u673a \u00b7 Cardinal \u2014 Agent OS \u63a7\u5236\u9762\u5b9e\u73b0\uff1aMission-Control\uff08SQLite + \u7f51\u9875\u9762\u677f\uff09\u3001\u547d\u4ee4\u8def\u7531\uff08\u5fae\u4fe1 iLink \u539f\u751f / Telegram / \u4f01\u4e1a\u5fae\u4fe1 / HTTP \u591a\u5165\u53e3\uff09\u3001Hermes \u5fc3\u8df3 Sidecar\u3001\u90e8\u7f72\u6e05\u5355",
   "license": "MIT",
   "scripts": {
     "test:bridge": "node --test packages/wechat-bridge/test/*.test.js",

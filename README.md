@@ -30,11 +30,11 @@
 | 目录 | 内容 |
 | --- | --- |
 | `packages/mission-control/` | 控制面（Node 仅标准库 + `node:sqlite`，需 Node 22.5+ / 推荐 24）：Agent 注册与心跳、任务下发/领取/回报、Token 成本计量、Bearer 鉴权、审计、读路径心跳超时纠偏、**只读网页面板** |
-| `packages/wechat-bridge/` | 命令路由（Node ≥18）：allowFrom 白名单、八条命令协议、危险命令二次确认、**微信 iLink 原生长轮询**、Telegram 长轮询、企业微信回调加解密（备选）、JSONL 审计、限流、Bearer 端点鉴权。唯一第三方依赖是 `qrcode-terminal`（扫码登录在终端画二维码用） |
+| `packages/wechat-bridge/` | 命令路由（Node ≥18）：allowFrom 白名单、八条命令协议、危险命令二次确认、**微信 iLink 原生长轮询（去重 / 幂等发送 / 连拍合并 / 媒体上下行 / 主动推送 / typing）**、Telegram 长轮询、企业微信回调加解密（备选）、JSONL 审计、限流、Bearer 端点鉴权。唯一第三方依赖是 `qrcode-terminal`（扫码登录在终端画二维码用） |
 | `packages/openclaw-cardinal-plugin/` | OpenClaw 插件（TypeScript）：`message_received` + `before_agent_reply` 双钩子，把 Cardinal 命令转给枢机，不调模型。**可选项**——微信主线已由枢机自己的 `weixin` 适配器承担，这个插件只服务于仍想经 OpenClaw 转发的场景 |
 | `packages/hermes-sidecar/` | Hermes 心跳 Sidecar（Python 仅标准库）：generic 协议心跳、RPC→systemd 状态退化（**自动识别 system / --user 作用域**）、重试退避、鉴权快速失败、SIGTERM 优雅退出 |
 | `deploy/` | docker-compose、两个 Dockerfile、systemd 加固单元（系统作用域 + 用户作用域两套）、logrotate、环境变量模板、安装脚本（含启动前自检与卸载） |
-| `test/` | Mission-Control 测试桩 + Telegram 测试桩 + iLink 测试桩 + T1–T26 端到端验收脚本（`node test/e2e.js`） |
+| `test/` | Mission-Control 测试桩 + Telegram 测试桩 + iLink 测试桩 + T1–T28 端到端验收脚本（`node test/e2e.js`） |
 
 ## 四层链路
 
@@ -85,7 +85,7 @@
 # 0. 单测：bridge 137 项 + 控制面 189 项 + sidecar 25 项 + 插件 22 项
 npm test
 
-# 1. 端到端验收 T1–T26（mock 控制面 + mock Hermes + mock Telegram + mock iLink
+# 1. 端到端验收 T1–T28（mock 控制面 + mock Hermes + mock Telegram + mock iLink
 #    + 真 sidecar 子进程 + 真 bridge；T15–T26 另起一节打真控制面：真 SQLite + 真 CLI 子进程）
 npm run test:e2e
 
@@ -181,11 +181,11 @@ systemctl --user enable --now cardinal-mission-control \
 
 ## 测试现状（每次提交由 CI 复跑）
 
-- `wechat-bridge`：140 项 `node:test`（白名单 / 二次确认 / 审计与轮转 / 限流 / HTTP 鉴权与韧性 / 企业微信回调加解密往返 / Telegram 长轮询 / 配置与公网绑定红线 / MC 客户端重试 / **启动即校验、单入口白名单漏配、请求体按字节判限且拒绝后不再累积、Telegram 群聊忽略、审计文件重建后仍 0600、iLink 协议保精度解析与无损 ID、微信登录状态机全分支（含「已绑定但本机无令牌」「已确认但没发令牌」两条判失败）、微信长轮询与游标回传、请求体多字节字符跨 TCP 分段无损解码、Telegram 请求超时中断、`::0` 通配绑定拦截、企业微信分块上传的中文报文按字节判超限**）
+- `wechat-bridge`：178 项 `node:test`（白名单 / 二次确认 / 审计与轮转 / 限流 / HTTP 鉴权与韧性 / 企业微信回调加解密往返 / Telegram 长轮询 / 配置与公网绑定红线 / MC 客户端重试 / **启动即校验、单入口白名单漏配、请求体按字节判限且拒绝后不再累积、Telegram 群聊忽略、审计文件重建后仍 0600、iLink 协议保精度解析与无损 ID、微信登录状态机全分支（含「已绑定但本机无令牌」「已确认但没发令牌」两条判失败）、微信长轮询与游标回传、请求体多字节字符跨 TCP 分段无损解码、Telegram 请求超时中断、`::0` 通配绑定拦截、企业微信分块上传的中文报文按字节判超限、**iLink 入站去重（服务端重投不重复执行）、发送幂等账本（client_id + 意图先落盘）、连拍合并（连发只回一条）、主动推送（context_token 缓存 + 无票兜底）、媒体上下行（AES-128-ECB + CDN + Range 续传）、typing 指示、投递回执确认、令牌 -14 陈旧窗口**）
 - `mission-control`：194 项 `node:test`（报文归一化含秒/毫厘单位 / 心跳超时纠偏（按服务端收到时刻判定，客户端时钟错乱不影响）/ 任务状态机与重复领取 / 每 Agent 任务与心跳流水裁剪 / detail 大小上限 / 心跳字段限长 / 成本合并 / 持久化 / 路由匹配 / Bearer / 413·429·裸 TCP 韧性 / 审计不含密钥 / 限流器与计数器的有界性 / **网页面板：会话签发与校验、Cookie 防篡改、过期即失效、登录限流、只读边界、MC_PANEL=0 整体关闭、面板请求体超限同样 413、offline 的 Agent 不计入在线 KPI、面板端点一律绝对路径（`/panel/` 带尾斜杠时不会拼成 `/panel/panel/…`）、登录失败按状态码给出准确原因、载入卡死时的自愈提示与 noscript、`MC_HOST` 多地址监听与整体回滚、内嵌脚本在 DOM 桩上的行为验证（含刷新失败不叠表头、请求挂住不叠加、快照缺字段时指出缺哪一项、登录表单的会话有效期按服务端下发的秒数渲染）、同毫秒任务按插入顺序稳定倒排、心跳时间线等距布局不画阈值竖线**）
 - `hermes-sidecar`：25 项 `unittest`（心跳报文与鉴权头、401 快速失败、500 重试、systemd 退化**含用户级单元自动识别**、CLI 退出码、dry-run、退避抖动）
 - `openclaw-cardinal-plugin`：22 项 `node:test` + 对真实 openclaw SDK 的 `tsc --noEmit` 零错误
-- `e2e`：T1–T26 全过（链路 / 安全 / 端点鉴权 / 令牌一次性 / 状态 / 告警 / 恢复 / 计量 / 调度 / 韧性 / Telegram / 微信 iLink / 审计留痕 / 企微备份链路 / **真控制面：鉴权、心跳落库、dispatch 与未注册 Agent、超时纠偏、claim-complete 计量、重启后持久化、网页面板会话与只读边界**）
+- `e2e`：T1–T28 全过（链路 / 安全 / 端点鉴权 / 令牌一次性 / 状态 / 告警 / 恢复 / 计量 / 调度 / 韧性 / Telegram / 微信 iLink / 审计留痕 / 企微备份链路 / **真控制面：鉴权、心跳落库、dispatch 与未注册 Agent、超时纠偏、claim-complete 计量、重启后持久化、网页面板会话与只读边界、**微信重投去重、连发合并**）
 - CI 六个 job：bridge / 控制面（Node 24）/ sidecar / plugin / deploy 清单校验 / e2e
 
 ## 许可

@@ -200,7 +200,10 @@ async function main() {
     // 非文本消息不回复、以及 get_updates_buf 这个同步游标被原样回传。
     const ilink = createMockIlink();
     const wxPort = await ilink.listen();
-    const wxState = path.join(os.tmpdir(), `cardinal-e2e-wx-${Date.now()}.json`);
+    // 每轮独立目录：适配器的 seen/账本/联系人/引用库是 stateFile 的兄弟文件，
+    // 共用 /tmp 固定名会让上一轮的「m1 已发送」把这一轮的回复幂等挡掉。
+    const wxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardinal-e2e-wx-'));
+    const wxState = path.join(wxDir, 'weixin-state.json');
     fs.writeFileSync(wxState, JSON.stringify({ token: 'wx-e2e-token' }), { mode: 0o600 });
     const wxEnv = {
       ...process.env,
@@ -232,9 +235,36 @@ async function main() {
         `sent=${ilink.state.sent.length}`);
       report('T24', '微信 iLink：同步游标 get_updates_buf 原样回传', bufOk,
         `buf=${ilink.state.lastGetUpdatesBody.get_updates_buf}`);
+
+      // T27 重投去重：服务端偶发重复投递，同一条 message_id 只执行一回
+      ilink.pushUserText({ from: 'wx-me', text: '/dispatch node-a 重投校验', messageId: 'redeliver-1' });
+      ilink.pushUserText({ from: 'wx-me', text: '/dispatch node-a 重投校验', messageId: 'redeliver-1' });
+      const dupDeadline = Date.now() + 5000;
+      while (ilink.state.sent.length < 3 && Date.now() < dupDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await new Promise((r) => setTimeout(r, 500));
+      const confirmMsgs = ilink.state.sent.filter((m) => /\/confirm/.test(m.item_list[0].text_item.text));
+      report('T27', '微信 iLink：服务端重投同一条消息只处理一回（seen 去重）',
+        confirmMsgs.length === 1, `confirm 提示数=${confirmMsgs.length}`);
+
+      // T28 连拍合并：同一轮两条命令只回一条（合并回复）
+      const before = ilink.state.sent.length;
+      ilink.pushUserText({ from: 'wx-me', text: '/ping' });
+      ilink.pushUserText({ from: 'wx-me', text: '/help' });
+      const burstDeadline = Date.now() + 5000;
+      while (ilink.state.sent.length < before + 1 && Date.now() < burstDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await new Promise((r) => setTimeout(r, 600));
+      const burstReplies = ilink.state.sent.slice(before);
+      const mergedText = burstReplies.map((m) => m.item_list[0].text_item.text).join('\n');
+      report('T28', '微信 iLink：连发两条命令只回一条（发送前复查合并）',
+        burstReplies.length === 1 && /pong/.test(mergedText) && /\/dispatch/.test(mergedText),
+        `回复数=${burstReplies.length}`);
     } finally {
       wxBridge.polling.stop();
-      fs.rmSync(wxState, { force: true });
+      fs.rmSync(wxDir, { recursive: true, force: true });
     }
     await ilink.close();
 
